@@ -26,6 +26,10 @@ pub fn support_dir(home: &Path) -> PathBuf {
     home.join(SUPPORT_DIR)
 }
 
+pub fn sounds_dir(home: &Path) -> PathBuf {
+    support_dir(home).join("sounds")
+}
+
 pub fn bin_dir(home: &Path) -> PathBuf {
     support_dir(home).join("bin")
 }

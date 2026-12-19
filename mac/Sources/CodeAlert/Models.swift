@@ -240,6 +240,8 @@ struct AgentsView: Codable, Equatable {
     var sound_moments: [[String]]
     var own_sounds: [String]
     var system_sounds: [String]
+    var custom_sounds: [String]
+    var sounds_dir: String
 }
 
 struct PlaySound: Codable, Equatable {
@@ -279,6 +281,7 @@ struct Settings: Codable, Equatable {
     var volume: Double
     var sounds: [String: String]
     var sound_set: Int
+    var working_loop: Bool
     var quiet_hours: Bool
     var quiet_from: Int
     var quiet_until: Int
@@ -311,6 +314,8 @@ struct Snapshot: Codable, Equatable {
     var hotkeys_base: Bool
     var hotkeys_answer: Bool
     var sounds: [PlaySound]
+    /// The sound to repeat for as long as it is here (Settings ST4.7).
+    var loop: PlaySound?
     var next_wake_ms: UInt64?
     var quit: Bool
     var show_settings: Bool

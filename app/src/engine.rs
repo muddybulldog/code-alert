@@ -613,6 +613,8 @@ pub struct AgentsView {
     pub sound_moments: Vec<(String, String, String)>,
     pub own_sounds: Vec<String>,
     pub system_sounds: Vec<String>,
+    pub custom_sounds: Vec<String>,
+    pub sounds_dir: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -652,6 +654,9 @@ pub struct Snapshot {
     pub hotkeys_answer: bool,
     /// Sounds to play now.
     pub sounds: Vec<PlaySound>,
+    /// The sound to play over and over for as long as it is here (Settings ST4.7).
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_sound: Option<PlaySound>,
     /// Call `update` again after this many milliseconds at the latest.
     pub next_wake_ms: Option<u64>,
     pub quit: bool,
@@ -737,6 +742,8 @@ pub struct Engine {
     last_sweep: Instant,
 
     play: Vec<PlaySound>,
+    /// Work was on when the last snapshot was made, to tell when it turns on.
+    work_was_on: bool,
     quit: bool,
     show_settings: bool,
     /// A person started this copy, so it may look for a newer version. Recordings and pictures do not.
@@ -904,6 +911,7 @@ impl Engine {
             repairs: BTreeMap::new(),
             last_sweep: now,
             play: vec![],
+            work_was_on: false,
             quit: false,
             show_settings: false,
             looks_for_updates: false,
@@ -1380,7 +1388,7 @@ impl Engine {
     }
 
     fn sound(&mut self, moment: &str) {
-        if let Some((file, volume)) = self.sounds.pick(moment, &self.settings) {
+        if let Some((file, volume)) = self.sounds.pick(moment, &self.settings, &paths::sounds_dir(&self.home)) {
             self.play.push(PlaySound { path: file.display().to_string(), volume });
         }
     }
@@ -1592,7 +1600,7 @@ impl Engine {
                 self.refresh_statuses(now);
             }
             Act::TestSound { name } => {
-                if let Some(file) = sound_file(&name) {
+                if let Some(file) = sound_file(&name, &paths::sounds_dir(&self.home)) {
                     self.play.push(PlaySound { path: file.display().to_string(), volume: self.settings.volume.clamp(0.0, 1.0) });
                 }
             }
@@ -1825,7 +1833,7 @@ impl Engine {
         self.kept = self.setup_running();
         self.pin_until = Some(now + GREET);
         self.left_since = None;
-        if let Some((file, volume)) = self.sounds.pick("app_start", &self.settings) {
+        if let Some((file, volume)) = self.sounds.pick("app_start", &self.settings, &paths::sounds_dir(&self.home)) {
             self.play.push(PlaySound { path: file.display().to_string(), volume });
         }
     }
@@ -2458,10 +2466,38 @@ impl Engine {
             sound_moments: SOUND_MOMENTS.iter().map(|(k, n, h)| (k.to_string(), n.to_string(), h.to_string())).collect(),
             own_sounds: OWN_SOUNDS.iter().map(|(n, ..)| n.to_string()).collect(),
             system_sounds: SYSTEM_SOUNDS.iter().map(|s| s.to_string()).collect(),
+            // A picture or demo reads no files, and this folder is the person's own.
+            custom_sounds: if self.live { crate::sound::custom_sounds(&paths::sounds_dir(&self.home)) } else { Vec::new() },
+            sounds_dir: paths::sounds_dir(&self.home).display().to_string(),
         }
     }
 
+    /// The tour is a demonstration, not real work (Settings spec ST4.7).
+    fn work_is_on(&self, now: Instant) -> bool {
+        let tour = |s: &Session| s.sample && s.key == TOUR_KEY;
+        let sessions = &self.store.sessions;
+        sessions.iter().any(|s| s.phase.working() && !tour(s) && self.stalled(s, now).is_none()) && sessions.iter().all(|s| s.pending.is_none())
+    }
+
+    fn work_sound(&mut self, now: Instant) -> Option<PlaySound> {
+        let on = self.work_is_on(now);
+        let turned_on = on && !self.work_was_on;
+        self.work_was_on = on;
+        if !self.settings.working_loop {
+            if turned_on {
+                self.sound("working");
+            }
+            return None;
+        }
+        if !on || !self.live {
+            return None;
+        }
+        let (file, volume) = self.sounds.looped("working", &self.settings, &paths::sounds_dir(&self.home))?;
+        Some(PlaySound { path: file.display().to_string(), volume })
+    }
+
     fn snapshot(&mut self, now: Instant) -> Snapshot {
+        let loop_sound = self.work_sound(now);
         self.assign_tints();
         self.watch_calm(now);
         self.tick_install(now);
@@ -2512,6 +2548,7 @@ impl Engine {
             // Allow / deny are only claimed while a request is waiting, so they stay free for other apps the rest of the time.
             hotkeys_answer: self.live && self.settings.shortcuts_on && approval_waiting,
             sounds: std::mem::take(&mut self.play),
+            loop_sound,
             next_wake_ms: self.next_wake(now).map(|d| d.as_millis() as u64),
             quit: self.quit,
             show_settings: std::mem::take(&mut self.show_settings),
@@ -3199,6 +3236,211 @@ mod tests {
         assert!(snap.next_wake_ms.unwrap() <= 30_000);
         assert!(e.update(Input::default(), t0 + Duration::from_secs(31)).hidden);
     }
+
+    // ------------------------------------------------------------------
+    // The looping `working` sound (Settings ST3.8, ST4.7)
+    // ------------------------------------------------------------------
+
+    fn loop_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("code-alert-loop-{tag}-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    /// A live engine whose only sound is `working`, an own one.
+    fn loop_engine(tag: &str, tweak: impl FnOnce(&mut Settings), now: Instant) -> Engine {
+        let mut settings = Settings { onboarded: true, ..Default::default() };
+        for v in settings.sounds.values_mut() {
+            *v = "Off".into();
+        }
+        settings.sounds.insert("working".into(), "Wave".into());
+        settings.volume = 0.5;
+        tweak(&mut settings);
+        let mut e = Engine::with(true, loop_home(tag), settings, Store::default(), None, now);
+        e.last_hook_check = Some(now);
+        e
+    }
+
+    fn agent_event(e: &mut Engine, session: &str, event: &str, now: Instant) {
+        let payload = json!({"session_id": session, "cwd": format!("/nowhere/{session}"), "prompt": "go"});
+        let env = Envelope { v: 1, source: "claude".into(), event: event.into(), payload, ctx: Default::default(), wait: false };
+        e.store.apply(&env, 0, &Settings::default(), now);
+    }
+
+    fn wave_file() -> String {
+        crate::sound::sound_file("Wave", std::path::Path::new("/nonexistent")).unwrap().display().to_string()
+    }
+
+    fn the_loop(snap: &Snapshot) -> Option<(String, f32)> {
+        snap.loop_sound.as_ref().map(|l| (l.path.clone(), l.volume))
+    }
+
+    fn wave_count(snap: &Snapshot) -> usize {
+        let wave = wave_file();
+        snap.sounds.iter().filter(|s| s.path == wave).count()
+    }
+
+    #[test]
+    fn loop_sound_follows_a_session_that_starts_and_finishes_work() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("follows", |_| {}, t0);
+        assert_eq!(the_loop(&e.update(Input::default(), t0)), None);
+        agent_event(&mut e, "a", "UserPromptSubmit", t0);
+        assert_eq!(the_loop(&e.update(Input::default(), t0)), Some((wave_file(), 0.5)));
+        agent_event(&mut e, "a", "Stop", t0);
+        assert_eq!(the_loop(&e.update(Input::default(), t0)), None);
+    }
+
+    #[test]
+    fn loop_sound_reaches_the_front_end_as_loop_and_is_left_out_when_none() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("json", |_| {}, t0);
+        let quiet = serde_json::to_value(e.update(Input::default(), t0)).unwrap();
+        assert!(quiet.get("loop").is_none());
+        agent_event(&mut e, "a", "UserPromptSubmit", t0);
+        let busy = serde_json::to_value(e.update(Input::default(), t0)).unwrap();
+        assert_eq!(busy["loop"]["path"], json!(wave_file()));
+    }
+
+    #[test]
+    fn loop_sound_follows_a_newly_chosen_sound() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("rechosen", |_| {}, t0);
+        agent_event(&mut e, "a", "UserPromptSubmit", t0);
+        assert_eq!(the_loop(&e.update(Input::default(), t0)).map(|l| l.0), Some(wave_file()));
+        let dir = paths::sounds_dir(&e.home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("barrel.wav"), b"RIFF").unwrap();
+        e.settings.sounds.insert("working".into(), "barrel.wav".into());
+        assert_eq!(the_loop(&e.update(Input::default(), t0)).map(|l| l.0), Some(dir.join("barrel.wav").display().to_string()));
+        std::fs::remove_file(dir.join("barrel.wav")).unwrap();
+        assert_eq!(the_loop(&e.update(Input::default(), t0)), None, "a chosen file that is gone plays nothing");
+    }
+
+    #[test]
+    fn loop_sound_stops_while_a_request_waits_and_returns_when_it_is_answered() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("request", |_| {}, t0);
+        agent_event(&mut e, "a", "UserPromptSubmit", t0);
+        approval(&mut e.store, "b", 1, "ls", t0);
+        let snap = e.update(Input::default(), t0);
+        assert_eq!(the_loop(&snap), None);
+        e.force_open(true, t0);
+        let ask = snap.sessions.iter().find_map(|c| c.pending.as_ref()).expect("b asks").req.clone();
+        let seen = vec![Seen { req: ask.clone(), x: 10.0, y: 80.0, readable: true }];
+        e.update(Input { on_screen: seen.clone(), ..Default::default() }, t0);
+        let t1 = t0 + Duration::from_millis(1200);
+        let snap = e.update(Input { on_screen: seen, actions: vec![Act::Allow { req: ask }], ..Default::default() }, t1);
+        assert!(snap.sessions.iter().all(|c| c.pending.is_none()), "answered");
+        assert_eq!(the_loop(&snap), Some((wave_file(), 0.5)));
+    }
+
+    #[test]
+    fn loop_sound_is_silent_for_a_stalled_session() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("stalled", |s| s.stall_minutes = 1, t0);
+        agent_event(&mut e, "a", "UserPromptSubmit", t0);
+        assert!(the_loop(&e.update(Input::default(), t0)).is_some());
+        assert_eq!(the_loop(&e.update(Input::default(), t0 + Duration::from_secs(120))), None);
+    }
+
+    #[test]
+    fn loop_sound_is_silent_with_sounds_off_in_quiet_hours_with_working_off_or_not_live() {
+        let t0 = Instant::now();
+        let quiet = |s: &mut Settings| {
+            let m = crate::sound::minute_of_day();
+            s.quiet_hours = true;
+            s.quiet_from = (m + 1440 - 1) % 1440;
+            s.quiet_until = (m + 3) % 1440;
+        };
+        let cases: Vec<(&str, Box<dyn FnOnce(&mut Settings)>, bool)> = vec![
+            ("off", Box::new(|s| s.sounds_on = false), true),
+            ("quiet", Box::new(quiet), true),
+            ("none", Box::new(|s| { s.sounds.insert("working".into(), "Off".into()); }), true),
+            ("dead", Box::new(|_| {}), false),
+        ];
+        for (tag, tweak, live) in cases {
+            let mut e = loop_engine(&format!("silent-{tag}"), tweak, t0);
+            e.live = live;
+            agent_event(&mut e, "a", "UserPromptSubmit", t0);
+            assert_eq!(the_loop(&e.update(Input::default(), t0)), None, "{tag}");
+        }
+    }
+
+    #[test]
+    fn loop_sound_is_silent_for_the_setup_tours_working_session() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("tour", |_| {}, t0);
+        e.store.sessions.push(crate::model::tour_session(t0));
+        assert!(e.store.sessions[0].phase.working());
+        assert_eq!(the_loop(&e.update(Input::default(), t0)), None);
+    }
+
+    #[test]
+    fn loop_sound_with_working_loop_off_plays_once_each_time_work_turns_on() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("oneshot", |s| s.working_loop = false, t0);
+        assert_eq!(wave_count(&e.update(Input::default(), t0)), 0);
+        agent_event(&mut e, "a", "UserPromptSubmit", t0);
+        let snap = e.update(Input::default(), t0);
+        assert_eq!((wave_count(&snap), the_loop(&snap)), (1, None));
+        // Past the 900 ms repeat guard, so only the engine's own edge detection can keep this silent.
+        std::thread::sleep(Duration::from_millis(950));
+        let snap = e.update(Input::default(), t0 + Duration::from_secs(1));
+        assert_eq!((wave_count(&snap), the_loop(&snap)), (0, None), "not again while work stays on");
+        agent_event(&mut e, "a", "Stop", t0);
+        assert_eq!(wave_count(&e.update(Input::default(), t0 + Duration::from_secs(2))), 0);
+        // The same moment twice inside 900 ms is one sound, judged by the clock.
+        std::thread::sleep(Duration::from_millis(950));
+        agent_event(&mut e, "a", "UserPromptSubmit", t0);
+        let snap = e.update(Input::default(), t0 + Duration::from_secs(3));
+        assert_eq!((wave_count(&snap), the_loop(&snap)), (1, None));
+    }
+
+    #[test]
+    fn loop_sound_default_settings_hold_every_moment_and_working_is_off() {
+        let s = Settings::default();
+        for (moment, ..) in SOUND_MOMENTS {
+            assert!(s.sounds.contains_key(*moment), "{moment}");
+        }
+        assert_eq!(s.sounds["working"], "Off");
+        assert_eq!(SOUND_MOMENTS.last().map(|m| m.0), Some("working"));
+        assert!(s.working_loop);
+    }
+
+    #[test]
+    fn loop_sound_a_file_without_working_loop_reads_it_as_on() {
+        let home = loop_home("old-file");
+        let path = paths::settings_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"onboarded": true, "volume": 0.3}"#).unwrap();
+        let s = Settings::load(&path);
+        assert!(s.working_loop);
+        assert_eq!(s.volume, 0.3);
+    }
+
+    #[test]
+    fn loop_sound_the_agents_view_lists_the_persons_own_sounds() {
+        let t0 = Instant::now();
+        let e = loop_engine("custom", |_| {}, t0);
+        assert!(e.agents_view().custom_sounds.is_empty());
+        let dir = paths::sounds_dir(&e.home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.wav"), b"x").unwrap();
+        assert_eq!(e.agents_view().custom_sounds, vec!["mine.wav".to_string()]);
+    }
+
+    #[test]
+    fn loop_sound_a_demo_engine_leaves_the_sounds_folder_unread() {
+        let t0 = Instant::now();
+        let mut e = loop_engine("demo-custom", |_| {}, t0);
+        let dir = paths::sounds_dir(&e.home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.wav"), b"x").unwrap();
+        e.live = false;
+        assert!(e.agents_view().custom_sounds.is_empty());
+    }
 }
 
 /// A number of seconds from the settings as a length of time. The file is the person's to edit,
@@ -3727,7 +3969,7 @@ mod setup_tests {
 
     /// How many of `sounds` are the one set for `moment`.
     fn heard(e: &Engine, sounds: &[PlaySound], moment: &str) -> usize {
-        let file = sound_file(&e.settings.sounds[moment]).unwrap().display().to_string();
+        let file = sound_file(&e.settings.sounds[moment], &paths::sounds_dir(&e.home)).unwrap().display().to_string();
         sounds.iter().filter(|s| s.path == file).count()
     }
 

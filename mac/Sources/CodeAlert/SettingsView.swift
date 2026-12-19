@@ -236,6 +236,7 @@ private struct SoundsTab: View {
                         soundRow(key: moment[0], name: moment[1], help: moment[2], agents: agents)
                     }
                 }
+                Button("Open Sounds Folder") { openSoundsFolder(agents.sounds_dir) }
             }
             Section("Quiet hours") {
                 Switch(label: "No sounds during quiet hours", help: "The range may cross midnight.", value: model.binding(\.quiet_hours))
@@ -269,6 +270,12 @@ private struct SoundsTab: View {
         .formStyle(.grouped)
     }
 
+    private func openSoundsFolder(_ path: String) {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
     private func soundRow(key: String, name: String, help: String, agents: AgentsView) -> some View {
         let chosen = Binding<String>(
             get: { model.snap.settings.sounds[key] ?? "Off" },
@@ -279,14 +286,29 @@ private struct SoundsTab: View {
                 // Hear what was picked.
                 model.send(["t": "test_sound", "name": sound])
             })
+        let known = Set(["Off"] + agents.own_sounds + agents.system_sounds + agents.custom_sounds)
         return LabeledContent {
             HStack(spacing: 6) {
+                if key == "working" {
+                    Toggle("Loop", isOn: model.binding(\.working_loop))
+                        .toggleStyle(.checkbox)
+                }
                 Picker(name, selection: chosen) {
                     Text("Off").tag("Off")
                     Divider()
                     ForEach(agents.own_sounds, id: \.self) { Text($0).tag($0) }
                     Divider()
                     ForEach(agents.system_sounds, id: \.self) { Text($0).tag($0) }
+                    if !agents.custom_sounds.isEmpty {
+                        Divider()
+                        Section("Your sounds") {
+                            ForEach(agents.custom_sounds, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                    if !known.contains(chosen.wrappedValue) {
+                        Divider()
+                        Text("\(chosen.wrappedValue) (missing)").tag(chosen.wrappedValue)
+                    }
                 }
                 .labelsHidden()
                 .frame(width: 150)

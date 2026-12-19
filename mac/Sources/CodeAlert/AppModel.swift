@@ -81,6 +81,7 @@ final class AppModel: ObservableObject {
     private var timer: Timer?
     private var scheduled = false
     private var playing: [NSSound] = []
+    private var looping: (path: String, sound: NSSound)?
     /// The updater, in a live copy a person started and in no other (Shell MA19.1).
     var updater: Updater?
 
@@ -89,11 +90,15 @@ final class AppModel: ObservableObject {
             fatalError("Code Alert's core did not answer.")
         }
         snap = AppModel.kept(first)
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.follow(loop: nil)
+        }
         schedule(first)
         // The first answer can already ask for a sound: the one for the app starting.
         for sound in first.sounds {
             play(sound)
         }
+        follow(loop: first.loop)
         if let address = first.check_update {
             askForLatestRelease(address)
         }
@@ -174,6 +179,7 @@ final class AppModel: ObservableObject {
         for sound in new.sounds {
             play(sound)
         }
+        follow(loop: new.loop)
         if let address = new.check_update {
             askForLatestRelease(address)
         }
@@ -235,6 +241,27 @@ final class AppModel: ObservableObject {
             }
             DispatchQueue.main.async { self?.send(["t": "latest_release", "tag": tag]) }
         }.resume()
+    }
+
+    /// Settings ST4.7, Shell MA1.9: the engine decides what loops; this only follows it.
+    private func follow(loop: PlaySound?) {
+        guard let loop else {
+            if looping != nil { debug("loop stops") }
+            looping?.sound.stop()
+            looping = nil
+            return
+        }
+        if let current = looping, current.path == loop.path {
+            current.sound.volume = Float(loop.volume)
+            return
+        }
+        looping?.sound.stop()
+        looping = nil
+        guard let s = NSSound(contentsOfFile: loop.path, byReference: true) else { return }
+        s.volume = Float(loop.volume)
+        s.loops = true
+        debug("loop plays \(loop.path): \(s.play())")
+        looping = (loop.path, s)
     }
 
     private func play(_ sound: PlaySound) {

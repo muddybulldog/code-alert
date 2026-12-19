@@ -16,6 +16,7 @@ pub const SOUND_MOMENTS: &[(&str, &str, &str)] = &[
     ("compacting", "Memory full", "The agent is compacting its context"),
     ("reminder", "Reminder", "Something has been waiting for you a while"),
     ("app_start", "App start", "Code Alert was started"),
+    ("working", "Working", "Agents are at work"),
 ];
 
 /// Code Alert's own sounds: the name shown in the settings, the file, its bytes, and what it means (shown in setup).
@@ -91,6 +92,7 @@ pub struct Settings {
     pub sounds_on: bool,
     pub volume: f32,
     pub sounds: BTreeMap<String, String>,
+    pub working_loop: bool,
     /// Missing in older files, which then count as set 0.
     #[serde(default)]
     pub sound_set: u32,
@@ -130,6 +132,7 @@ impl Default for Settings {
             ("compacting", "Wave"),
             ("reminder", "Knock knock"),
             ("app_start", "Hello"),
+            ("working", "Off"),
         ] {
             sounds.insert(key.to_string(), sound.to_string());
         }
@@ -160,6 +163,7 @@ impl Default for Settings {
             sounds_on: true,
             volume: 0.6,
             sounds,
+            working_loop: true,
             sound_set: SOUND_SET,
             quiet_hours: false,
             quiet_from: 22 * 60,

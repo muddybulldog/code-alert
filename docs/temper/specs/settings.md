@@ -49,7 +49,8 @@
 | `stall_minutes` | `5` | 0 for never, 2, 3, 5, 10, 15, 20, 30, 60 | Minutes a working session with no waiting request may send no event before it is marked as stalled. 0 means never. |
 | `sounds_on` | `true` | on, off | Sounds on. When off, no moment plays a sound. |
 | `volume` | `0.6` | 0 to 1, in steps of 0.05 | How loud every sound is played. A value outside 0 to 1 is brought to the nearer end. |
-| `sounds` | see ST3.2 | one sound name, or `Off`, per moment | The sound for each moment. |
+| `sounds` | see ST3.1 | one sound name, or `Off`, per moment | The sound for each moment. |
+| `working_loop` | `true` | on, off | The `working` sound repeats for as long as work is on, instead of playing once when it starts (ST4.7). |
 | `sound_set` | `3` | set by the app | See ST1.7. |
 | `quiet_hours` | `false` | on, off | No sounds during the quiet hours. |
 | `quiet_from` | `1320` (22:00) | a time of day, as minutes after midnight | Start of the quiet hours. Offered only while `quiet_hours` is on. |
@@ -66,7 +67,7 @@
 
 ## ST3. Sounds and moments
 
-- **ST3.1 Moments.** A moment is a kind of event a sound can be chosen for. There are nine. What makes each one happen in a session belongs to "Sessions".
+- **ST3.1 Moments.** A moment is a kind of event a sound can be chosen for. There are ten. What makes each of the first nine happen in a session belongs to "Sessions"; `working` is decided here (ST4.7).
 
 | Moment | Shown as | When | Default sound |
 |---|---|---|---|
@@ -79,10 +80,12 @@
 | `compacting` | Memory full | The agent is compacting its context by itself | `Wave` |
 | `reminder` | Reminder | Something has been waiting for the person a while (ST5) | `Knock knock` |
 | `app_start` | App start | Code Alert was started by a person (Panel PN3.12) | `Hello` |
+| `working` | Working | Agents are at work (ST4.7) | `Off` |
 
 - **ST3.2 The app's own sounds.** Six sounds are part of the program: `Done` (`done.wav`), `Big finish` (`big-finish.wav`), `Knock knock` (`knock-knock.wav`), `Alarm chord` (`alarm-chord.wav`), `Wave` (`wave.wav`) and `Hello` (`hello.wav`). Before one is played it is written to the folder `code-alert-sounds` in the person's temporary folder, unless the same bytes are already there.
 - **ST3.3 The Mac's sounds.** Fourteen of macOS's alert sounds are offered: `Basso`, `Blow`, `Bottle`, `Frog`, `Funk`, `Glass`, `Hero`, `Morse`, `Ping`, `Pop`, `Purr`, `Sosumi`, `Submarine`, `Tink`. Such a name is played from `/System/Library/Sounds/NAME.aiff`.
-- **ST3.4 Finding a sound by name.** A name is looked up among the app's own sounds first, then as a file of ST3.3. An empty name, `Off`, a name containing `/` or `..`, and a name for which no file exists give no sound. The person cannot choose a sound file of their own: a name never leads outside the app's own sounds and `/System/Library/Sounds`.
+- **ST3.4 Finding a sound by name.** A name is looked up among the app's own sounds first, then as a file of ST3.3, then as a file of ST3.8. An empty name, `Off`, a name containing `/`, `\` or `..` or a control character, and a name for which no file exists give no sound. A name never leads outside the app's own sounds, `/System/Library/Sounds` and the sounds folder of ST3.8.
+- **ST3.8 The person's own sounds.** The folder `~/.code-alert/sounds` holds sounds the person adds. Each regular file in it whose name ends in `.wav`, `.aif`, `.aiff`, `.caf`, `.m4a` or `.mp3` (any capitalisation) and does not start with `.` is a sound, named by its whole file name, extension included (`barrel.wav`), so it never shares a name with a sound of ST3.2 or ST3.3. Files in folders inside it are not offered. The folder is read afresh each time the list of sounds to choose from is built (ST7.5), and a name is looked up at the moment it is played, so a file added, renamed or removed counts from then on. A chosen file that is gone plays nothing and keeps its name in `sounds`. The engine checks only the name and that the file is there; whether the file holds sound the player can read is left to the player, which plays nothing when it cannot.
 - **ST3.5 Sound files.** Every file in `app/assets/sounds` is a WAV file with one channel, 16 bits and 44,100 samples a second. Each starts with at least 80 ms of silence and ends with at least 300 ms of silence, so a player that garbles the first instant or drops the last one does not clip the sound.
 - **ST3.6 The recipe.** `python3 scripts/make-sounds.py FOLDER`, run from `app`, computes all six sounds and writes them to FOLDER with that silence at both ends. The files in `app/assets/sounds` are the ones the app plays.
 - **ST3.7 What each of the app's sounds means.** One sentence per sound, kept with the sound in `OWN_SOUNDS` and shown in setup (Panel PN14.6):
@@ -98,9 +101,22 @@
 - **ST4.1 When nothing plays.** A moment plays nothing when `sounds_on` is off, during the quiet hours (ST4.3), when its entry in `sounds` is missing or gives no sound (ST3.4), or when the app was started to make a picture.
 - **ST4.2 Once.** The same moment coming again within 900 milliseconds plays nothing the second time. Two different moments are not held apart.
 - **ST4.3 Quiet hours.** With `quiet_hours` on, the quiet hours run from `quiet_from` up to but not including `quiet_until`, by the Mac's local time of day. When `quiet_from` is the later of the two, the range crosses midnight. When both are equal there are no quiet hours.
-- **ST4.4 How it is played.** The engine picks the file and the volume and hands both to the front end with its next snapshot. The front end plays the file through macOS's sound player at that volume. Each sound is handed over once, and one sound does not wait for or stop another.
+- **ST4.4 How it is played.** The engine picks the file and the volume and hands both to the front end with its next snapshot. The front end plays the file through macOS's sound player at that volume. Each sound is handed over once, and one sound does not wait for or stop another. The repeating `working` sound is the one exception, and is handed over as ST4.7 says.
 - **ST4.5 Trying a sound.** The play button beside a moment in the Settings window plays that moment's chosen sound at the current volume. Choosing a different sound for a moment plays the new one the same way. Both play even when `sounds_on` is off or it is the quiet hours. `Off` plays nothing.
 - **ST4.6 Switching sounds off quickly.** The speaker button in the open panel and the "Sounds" entry in the menu bar item's menu each flip `sounds_on` and save.
+- **ST4.7 Work, and the `working` sound.** Work is on while at least one listed session is working (Sessions SE5.1) and not stalled (Sessions SE11.1), and no request, real or sample, is waiting on any card. The session of the setup tour (Panel PN14.7) does not count as working. The engine works this out each time it builds a snapshot.
+  - With `working_loop` on, every snapshot carries `loop`: the file of the `working` sound and the volume, while work is on and nothing of ST4.1 holds; otherwise `loop` is absent. The front end plays that file over and over while `loop` is present, starting it when `loop` appears, starting it afresh when the file changes, changing only the volume when only the volume changes, and stopping it as soon as `loop` is absent. So a request arriving stops the loop, and it starts again once nothing waits and work is still on. One loop plays at a time, and it does not stop or hold back any other sound.
+  - With `working_loop` off, `loop` is always absent, and the `working` moment plays once, as any other moment, each time work goes from off to on. Work that goes off because a request arrived and on again when it is answered counts as going on again.
+  - The play button of the `working` row (ST4.5) plays the sound once, whatever `working_loop` says.
+  - Quitting the app stops the loop with it.
+
+**May miss:**
+
+- A sound of the person's own is played only from `~/.code-alert/sounds`; a file elsewhere has to be copied there. A name, not a path, is what is saved, so nothing in `settings.json` can point the player at another file.
+- Only `working` repeats. Every other moment has no end the engine could stop a loop at.
+- A loop is as seamless as its file: MP3 and AAC files usually carry a little silence at each end, which is heard as a gap at each repeat. WAV, AIFF and CAF loop without one.
+- A stalled session ends the loop, so a hung agent does not play forever; a long command that is quiet past `stall_minutes` ends it too.
+- The loop may start or stop up to a few seconds after a session stalls or the quiet hours begin or end, as late as the engine's next snapshot (Panel PN1.5).
 
 ## ST5. Reminders
 
@@ -132,7 +148,7 @@
 - **ST7.2 At once.** Every change takes effect and is saved at once (ST1.4, ST1.5). There is no Save or Cancel.
 - **ST7.3 Agents tab.** Lists the supported agents found on this Mac with their connection status, and offers Connect, Disconnect, Repair or Try Again for each, "Connect All", and "Remove Everything Code Alert Added…", which asks first. Holds the `auto_repair`, `native_approvals` and `cursor_answers` switches. See "Agents and hooks". This is the tab the window opens on.
 - **ST7.4 Panel tab.** Holds `max_width`, `max_height`, `text_size`; `expand_on_hover`, `hover_delay`, `collapse_on_leave`, `expand_for_attention`, `expand_when_done`, `done_dwell`, `smart_suppression`, `hide_when_idle`; `click_to_jump`, `title_project`, `model_tag`, `show_subagents`, `idle_cleanup_minutes`; `notch_width_adjust` and `notch_height_adjust`.
-- **ST7.5 Sounds tab.** Holds `sounds_on` and `volume`; one row per moment with a list to choose from (`Off`, the app's own sounds, the Mac's sounds) and a play button (ST4.5); `quiet_hours` with `quiet_from` and `quiet_until`; and `reminder_minutes`, `long_task_minutes` and `stall_minutes`.
+- **ST7.5 Sounds tab.** Holds `sounds_on` and `volume`; one row per moment with a list to choose from (`Off`, the app's own sounds, the Mac's sounds, then the person's own sounds of ST3.8 under the heading `Your sounds`) and a play button (ST4.5); a chosen sound that is not among those is listed under its name followed by ` (missing)`; the `working` row also holds the `working_loop` switch, labelled `Loop`; an `Open Sounds Folder` button, which creates `~/.code-alert/sounds` when it is not there and shows it in the Finder; `quiet_hours` with `quiet_from` and `quiet_until`; and `reminder_minutes`, `long_task_minutes` and `stall_minutes`.
 - **ST7.6 Shortcuts tab.** Holds the `shortcuts_on` switch and lists the four shortcuts of ST6.1. The keys cannot be changed.
 - **ST7.7 About tab.** Offers "Show Setup Again", which sends `setup_again` (Panel PN14.9). Shows the version; when a newer one is known (ST8.4), a line naming it with a button: `Install` where this copy can install it itself (ST8.9), which sends `update_install`, and otherwise one that opens its page; while an install is under way the line shows its state in place of the button (ST8.12); the `check_for_updates` switch; a `Check Now` button with the state of the latest look (ST8.7); and where the app keeps its files, and offers "Show Sample Sessions" and "Clear Them" (see "Approvals") and "Quit Code Alert".
 
